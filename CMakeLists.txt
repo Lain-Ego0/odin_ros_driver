@@ -229,6 +229,7 @@ elseif(ROS_VERSION STREQUAL "ROS2")
     find_package(tf2_ros REQUIRED)
     find_package(geometry_msgs REQUIRED)
     find_package(tf2_geometry_msgs REQUIRED)
+    find_package(std_srvs REQUIRED)
     
     # Create executable
     add_executable(host_sdk_sample 
@@ -258,6 +259,7 @@ elseif(ROS_VERSION STREQUAL "ROS2")
         tf2_ros
         geometry_msgs
         tf2_geometry_msgs
+        std_srvs
     )
     
     add_library(pointcloud_depth_converter_ros2 src/pointcloud_depth_converter.cpp)
@@ -359,6 +361,7 @@ elseif(ROS_VERSION STREQUAL "ROS2")
         tf2_ros
         geometry_msgs
         tf2_geometry_msgs
+        std_srvs
     )
     
     ament_package()
@@ -384,4 +387,3 @@ message(STATUS "Target platform: ${TARGET_PLATFORM}")
 message(STATUS "lydHostApi library: ${LYD_HOST_API_LIB}")
 message(STATUS "libusb library: ${LIBUSB_LIBRARIES}")
 message(STATUS "=======================================")
-

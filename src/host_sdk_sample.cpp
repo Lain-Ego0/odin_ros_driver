@@ -42,6 +42,7 @@ limitations under the License.
 #ifdef ROS2
     #include <ament_index_cpp/get_package_share_directory.hpp>
     #include <rclcpp/rclcpp.hpp>
+    #include <std_srvs/srv/trigger.hpp>
 #else
     #include <ros/package.h>
     #include <ros/ros.h> 
@@ -72,6 +73,8 @@ static std::thread g_param_monitor_thread;
 
 // Command file monitoring
 static std::string g_command_file_path = "";
+static std::chrono::steady_clock::time_point g_last_save_map_request = std::chrono::steady_clock::time_point::min();
+static constexpr auto kMinSaveMapInterval = std::chrono::seconds(5);
 
 static std::mutex g_rgb_mutex;
 static std::shared_ptr<cv::Mat> g_latest_bgr;
@@ -104,6 +107,7 @@ int g_show_camerapose = 0;
 int g_strict_usb3_0_check = 0;
 int g_use_host_ros_time = 0;
 int g_save_log = 0;
+int g_printcoord = 0;
 
 std::filesystem::path log_root_dir_;
 int g_custom_map_mode = 0;
@@ -361,6 +365,28 @@ static void custom_parameter_monitor() {
 
                         std::string map_dir = g_mapping_result_dest_dir != "" ? g_mapping_result_dest_dir : map_root_dir_.string();
                         std::string map_name = g_mapping_result_file_name != "" ? g_mapping_result_file_name : "map_" + std::string(map_save_time) + ".bin";
+                        if (map_dir.empty()) {
+                            #ifdef ROS2
+                                RCLCPP_WARN(rclcpp::get_logger("param_monitor"), "Map save directory is empty, skipping map transfer");
+                            #else
+                                ROS_WARN("Map save directory is empty, skipping map transfer");
+                            #endif
+                            last_save_map_val = value;
+                            continue;
+                        }
+
+                        std::error_code mkdir_error;
+                        std::filesystem::create_directories(map_dir, mkdir_error);
+                        if (mkdir_error) {
+                            #ifdef ROS2
+                                RCLCPP_WARN(rclcpp::get_logger("param_monitor"),
+                                    "Failed to create map directory [%s]: %s", map_dir.c_str(), mkdir_error.message().c_str());
+                            #else
+                                ROS_WARN("Failed to create map directory [%s]: %s", map_dir.c_str(), mkdir_error.message().c_str());
+                            #endif
+                            last_save_map_val = value;
+                            continue;
+                        }
                         #ifdef ROS2
                             RCLCPP_INFO(rclcpp::get_logger("param_monitor"), "Map is saved on device, now transfering to [%s/%s]", map_dir.c_str(), map_name.c_str());
                         #else
@@ -403,6 +429,137 @@ static void custom_parameter_monitor() {
         // Sleep for 1 second (1Hz)
         std::this_thread::sleep_for(std::chrono::seconds(1));
     }
+}
+
+static std::string get_map_output_dir() {
+    if (!g_mapping_result_dest_dir.empty()) {
+        return g_mapping_result_dest_dir;
+    }
+    if (!map_root_dir_.empty()) {
+        return map_root_dir_.string();
+    }
+    return "";
+}
+
+static int set_custom_parameter_int(const std::string& param_name, int value, const char* logger_name) {
+    if (!deviceConnected || !odinDevice) {
+        #ifdef ROS2
+            RCLCPP_WARN(rclcpp::get_logger(logger_name), "Device not connected");
+        #else
+            ROS_WARN("Device not connected");
+        #endif
+        return -1;
+    }
+
+    int result = lidar_set_custom_parameter(odinDevice, param_name.c_str(), &value, sizeof(int));
+    if (result == 0) {
+        #ifdef ROS2
+            RCLCPP_INFO(rclcpp::get_logger(logger_name), "Successfully set %s = %d", param_name.c_str(), value);
+        #else
+            ROS_INFO("Successfully set %s = %d", param_name.c_str(), value);
+        #endif
+    } else {
+        #ifdef ROS2
+            RCLCPP_ERROR(rclcpp::get_logger(logger_name), "Failed to set %s = %d, error: %d", param_name.c_str(), value, result);
+        #else
+            ROS_ERROR("Failed to set %s = %d, error: %d", param_name.c_str(), value, result);
+        #endif
+    }
+
+    return result;
+}
+
+static bool request_save_map(std::string* status_message = nullptr) {
+    if (g_custom_map_mode != 1) {
+        if (status_message) {
+            *status_message = "save_map is only available when custom_map_mode=1";
+        }
+        #ifdef ROS2
+            RCLCPP_WARN(rclcpp::get_logger("save_map_request"), "save_map is only available when custom_map_mode=1");
+        #else
+            ROS_WARN("save_map is only available when custom_map_mode=1");
+        #endif
+        return false;
+    }
+
+    if (!deviceConnected || !odinDevice) {
+        if (status_message) {
+            *status_message = "Device not connected";
+        }
+        #ifdef ROS2
+            RCLCPP_WARN(rclcpp::get_logger("save_map_request"), "Device not connected");
+        #else
+            ROS_WARN("Device not connected");
+        #endif
+        return false;
+    }
+
+    int current_value = 0;
+    int result = lidar_get_custom_parameter(odinDevice, "save_map", &current_value);
+    if (result != 0) {
+        if (status_message) {
+            *status_message = "Failed to read save_map state from device";
+        }
+        #ifdef ROS2
+            RCLCPP_WARN(rclcpp::get_logger("save_map_request"), "Failed to read save_map state, error: %d", result);
+        #else
+            ROS_WARN("Failed to read save_map state, error: %d", result);
+        #endif
+        return false;
+    }
+
+    if (current_value != 0) {
+        if (status_message) {
+            *status_message = "save_map is already in progress on the device";
+        }
+        #ifdef ROS2
+            RCLCPP_WARN(rclcpp::get_logger("save_map_request"), "save_map is already in progress on the device");
+        #else
+            ROS_WARN("save_map is already in progress on the device");
+        #endif
+        return false;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    if (g_last_save_map_request != std::chrono::steady_clock::time_point::min()) {
+        const auto elapsed = now - g_last_save_map_request;
+        if (elapsed < kMinSaveMapInterval) {
+            const auto wait_seconds = std::max<long>(
+                1,
+                std::chrono::duration_cast<std::chrono::seconds>(kMinSaveMapInterval - elapsed).count());
+            if (status_message) {
+                *status_message = "Please wait at least 5 seconds between save_map requests";
+            }
+            #ifdef ROS2
+                RCLCPP_WARN(rclcpp::get_logger("save_map_request"),
+                    "save_map throttled, wait another %ld second(s)", wait_seconds);
+            #else
+                ROS_WARN("save_map throttled, wait another %ld second(s)", wait_seconds);
+            #endif
+            return false;
+        }
+    }
+
+    result = set_custom_parameter_int("save_map", 1, "save_map_request");
+    if (result != 0) {
+        if (status_message) {
+            *status_message = "Failed to trigger save_map on the device";
+        }
+        return false;
+    }
+
+    g_last_save_map_request = now;
+
+    if (status_message) {
+        std::string map_dir = get_map_output_dir();
+        if (map_dir.empty()) {
+            *status_message = "save_map request accepted";
+        } else {
+            *status_message = "save_map request accepted, map will be transferred to " + map_dir;
+        }
+    }
+
+    return true;
 }
 
 // Process command from file
@@ -449,22 +606,17 @@ static void process_command_file() {
             
             try {
                 int value = std::stoi(value_str);
-                int result = lidar_set_custom_parameter(odinDevice, param_name.c_str(), &value, sizeof(int));
-
-                if (result == 0) {
-                    #ifdef ROS2
-                        RCLCPP_INFO(rclcpp::get_logger("command_processor"), 
-                                   "Successfully set %s = %d", param_name.c_str(), value);
-                    #else
-                        ROS_INFO("Successfully set %s = %d", param_name.c_str(), value);
-                    #endif
+                if (param_name == "save_map" && value == 1) {
+                    std::string status_message;
+                    if (!request_save_map(&status_message)) {
+                        #ifdef ROS2
+                            RCLCPP_WARN(rclcpp::get_logger("command_processor"), "%s", status_message.c_str());
+                        #else
+                            ROS_WARN("%s", status_message.c_str());
+                        #endif
+                    }
                 } else {
-                    #ifdef ROS2
-                        RCLCPP_ERROR(rclcpp::get_logger("command_processor"), 
-                                    "Failed to set %s = %d, error: %d", param_name.c_str(), value, result);
-                    #else
-                        ROS_ERROR("Failed to set %s = %d, error: %d", param_name.c_str(), value, result);
-                    #endif
+                    (void)set_custom_parameter_int(param_name, value, "command_processor");
                 }
             } catch (const std::exception& e) {
                 #ifdef ROS2
@@ -989,19 +1141,31 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
         #else
             ROS_INFO("Hardware connected, starting software connection...");
         #endif
+
+        if (g_ros_object) {
+            g_ros_object->resetOdomPrintOrigin();
+        }
+
         if (!isUsb3OrHigher(TARGET_VENDOR, TARGET_PRODUCT)) {
             #ifdef ROS2
                 RCLCPP_FATAL(rclcpp::get_logger("device_cb"), 
                             "Device connected to USB 2.0 port. This device requires USB 3.0 or higher. Exiting program.");
             #else
                 ROS_FATAL("Device connected to USB 2.0 port. This device requires USB 3.0 or higher. Exiting program.");
-            #endif
+	            #endif
 
-            g_usb_version_error = true;
-            system("pkill -f rviz");
-            exit(1);
-            return;
-        }
+	            g_usb_version_error = true;
+	            const int rviz_kill_result = std::system("pkill -f rviz");
+	            if (rviz_kill_result == -1) {
+	                #ifdef ROS2
+	                    RCLCPP_WARN(rclcpp::get_logger("device_cb"), "Failed to terminate rviz process");
+	                #else
+	                    ROS_WARN("Failed to terminate rviz process");
+	                #endif
+	            }
+	            exit(1);
+	            return;
+	        }
 
         software_connect_start = std::chrono::steady_clock::now();
         software_connect_timing = true;
@@ -1098,14 +1262,21 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
         }
         
         if(lidar_get_version(odinDevice)) {
-            #ifdef ROS2
-                RCLCPP_ERROR(rclcpp::get_logger("device_cb"), "Failed to get device firmware version, potential incompatible, please upgrade device firmware and retry.");
-            #else
-                ROS_ERROR("Failed to get device firmware version, potential incompatible, please upgrade device firmware and retry.");
-            #endif
-            system("pkill -f rviz");
-            exit(1);
-        }
+	            #ifdef ROS2
+	                RCLCPP_ERROR(rclcpp::get_logger("device_cb"), "Failed to get device firmware version, potential incompatible, please upgrade device firmware and retry.");
+	            #else
+	                ROS_ERROR("Failed to get device firmware version, potential incompatible, please upgrade device firmware and retry.");
+	            #endif
+	            const int rviz_kill_result = std::system("pkill -f rviz");
+	            if (rviz_kill_result == -1) {
+	                #ifdef ROS2
+	                    RCLCPP_WARN(rclcpp::get_logger("device_cb"), "Failed to terminate rviz process");
+	                #else
+	                    ROS_WARN("Failed to terminate rviz process");
+	                #endif
+	            }
+	            exit(1);
+	        }
         else {
             printf("ros_driver_version:%s, recommended_firmware_version:%s\n", ros_driver_version, recommended_firmware_version);
             printf("get version success.\n");
@@ -1425,6 +1596,9 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
         
 
         clear_all_queues();
+        if (g_ros_object) {
+            g_ros_object->resetOdomPrintOrigin();
+        }
 
         if (dev_status_csv_file) {
             std::fflush(dev_status_csv_file);
@@ -1464,7 +1638,15 @@ int main(int argc, char *argv[])
     	std::string package_path = get_package_share_path("odin_ros_driver");
     #endif
         std::string config_dir = package_path + "/config";
-        std::string config_file = config_dir + "/control_command.yaml";
+        std::string default_config_file = config_dir + "/control_command.yaml";
+        std::string config_file = default_config_file;
+        #ifdef ROS2
+            config_file = node->declare_parameter<std::string>("config_file", default_config_file);
+            if (config_file.empty()) {
+                config_file = default_config_file;
+            }
+            RCLCPP_INFO(node->get_logger(), "Using config file: %s", config_file.c_str());
+        #endif
 
         // Initialize command file path to /tmp/odin_command.txt
         g_command_file_path = "/tmp/odin_command.txt";
@@ -1513,6 +1695,7 @@ int main(int argc, char *argv[])
         g_strict_usb3_0_check = get_key_value("strict_usb3.0_check", 1);
         g_use_host_ros_time = get_key_value("use_host_ros_time", 0);
         g_save_log = get_key_value("save_log", 0);
+        g_printcoord = get_key_value("printcoord", 0);
 
         if (g_use_host_ros_time) {
             g_rosNodeControlImpl.setUseHostRosTime(true);
@@ -1535,34 +1718,9 @@ int main(int argc, char *argv[])
 
         lidar_log_set_level(LIDAR_LOG_INFO);
 
-        const std::string package_name = "odin_ros_driver";
-        std::string data_dir = "";
-        std::string log_dir = "";
-        std::string map_dir = "";
-        #ifdef ROS2
-            char* ros_workspace = std::getenv("COLCON_PREFIX_PATH");
-            if (ros_workspace) {
-                std::string workspace_path(ros_workspace);
-                size_t pos = workspace_path.find("/install");
-                if (pos != std::string::npos) {
-                    data_dir = workspace_path.substr(0, pos) + "/src/odin_ros_driver/recorddata";
-                    log_dir = workspace_path.substr(0, pos) + "/src/odin_ros_driver/log";
-                    map_dir = workspace_path.substr(0, pos) + "/src/odin_ros_driver/map";
-                } else {
-                    data_dir = ament_index_cpp::get_package_share_directory(package_name) + "/recorddata";
-                    log_dir = ament_index_cpp::get_package_share_directory(package_name) + "/log";
-                    map_dir = ament_index_cpp::get_package_share_directory(package_name) + "/map";
-                }
-            } else {
-                data_dir = ament_index_cpp::get_package_share_directory(package_name) + "/recorddata";
-                log_dir = ament_index_cpp::get_package_share_directory(package_name) + "/log";
-                map_dir = ament_index_cpp::get_package_share_directory(package_name) + "/map";
-            }
-        #else
-            data_dir = ros::package::getPath(package_name) + "/recorddata";
-            log_dir = ros::package::getPath(package_name) + "/log";
-            map_dir = ros::package::getPath(package_name) + "/map";
-        #endif
+        std::string data_dir = package_path + "/recorddata";
+        std::string log_dir = package_path + "/log";
+        std::string map_dir = package_path + "/map";
 
         if (g_record_data) {
             g_ros_object->initialize_data_logger(data_dir);
@@ -1601,6 +1759,7 @@ int main(int argc, char *argv[])
 
         bool usbPresent = false;
         bool usbVersionChecked = false; 
+        auto last_wait_log_time = std::chrono::steady_clock::now() - std::chrono::seconds(5);
         while (!deviceConnected) {
             #ifdef ROS2
             if (!rclcpp::ok()) {
@@ -1614,6 +1773,25 @@ int main(int argc, char *argv[])
             #endif
 
             usbPresent = isUsbDevicePresent(TARGET_VENDOR, TARGET_PRODUCT); 
+            const auto now_wait = std::chrono::steady_clock::now();
+            if (now_wait - last_wait_log_time >= std::chrono::seconds(5)) {
+                if (usbPresent) {
+                    #ifdef ROS2
+                        RCLCPP_WARN(node->get_logger(),
+                            "USB device detected (2207:0019) but driver is not attached yet. If it stays like this, unplug and replug the USB cable once.");
+                    #else
+                        ROS_WARN("USB device detected (2207:0019) but driver is not attached yet. If it stays like this, unplug and replug the USB cable once.");
+                    #endif
+                } else {
+                    #ifdef ROS2
+                        RCLCPP_INFO(node->get_logger(), "Waiting for Odin device connection...");
+                    #else
+                        ROS_INFO("Waiting for Odin device connection...");
+                    #endif
+                }
+                last_wait_log_time = now_wait;
+            }
+
             if (usbPresent) { 
                 if (!usbVersionChecked) {
                     usbVersionChecked = true;
@@ -1667,6 +1845,15 @@ int main(int argc, char *argv[])
 
     bool disconnect_msg_printed = false;
     #ifdef ROS2
+        auto save_map_service = node->create_service<std_srvs::srv::Trigger>(
+            "/odin1/save_map",
+            [](const std::shared_ptr<std_srvs::srv::Trigger::Request> /*request*/,
+               std::shared_ptr<std_srvs::srv::Trigger::Response> response) {
+                std::string status_message;
+                response->success = request_save_map(&status_message);
+                response->message = status_message;
+            });
+
         // Create 10Hz Rate object
         rclcpp::Rate rate(10);
         

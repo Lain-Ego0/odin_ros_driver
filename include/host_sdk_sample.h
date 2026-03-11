@@ -70,6 +70,7 @@ enum class OdometryType {
 
 extern int g_log_level;
 extern int g_sendcloudrender;
+extern int g_printcoord;
 #ifdef ROS2
 
     #include "rclcpp/rclcpp.hpp"
@@ -227,6 +228,14 @@ public:
 
     int get_image_index() {
         return image_index_.load();
+    }
+
+    void resetOdomPrintOrigin() {
+        coord_origin_initialized_ = false;
+        coord_origin_x_ = 0.0;
+        coord_origin_y_ = 0.0;
+        coord_origin_z_ = 0.0;
+        last_coord_print_time_ = std::chrono::steady_clock::time_point{};
     }
  
     rawCloudRender render_;
@@ -1066,6 +1075,40 @@ void publishRgb(capture_Image_List_t *stream) {
                 msg.pose.pose.orientation.w = static_cast<double>(odom_data->orient[3]) / 1e6;
             }
 
+            if (g_printcoord && odom_type == OdometryType::STANDARD) {
+                if (!coord_origin_initialized_) {
+                    coord_origin_x_ = msg.pose.pose.position.x;
+                    coord_origin_y_ = msg.pose.pose.position.y;
+                    coord_origin_z_ = msg.pose.pose.position.z;
+                    coord_origin_initialized_ = true;
+                    #ifdef ROS2
+                        RCLCPP_INFO(node_->get_logger(),
+                            "Odom print origin initialized at startup pose: [%.3f, %.3f, %.3f] m",
+                            coord_origin_x_, coord_origin_y_, coord_origin_z_);
+                    #else
+                        ROS_INFO("Odom print origin initialized at startup pose: [%.3f, %.3f, %.3f] m",
+                            coord_origin_x_, coord_origin_y_, coord_origin_z_);
+                    #endif
+                }
+
+                const auto now = std::chrono::steady_clock::now();
+                if (last_coord_print_time_.time_since_epoch().count() == 0 ||
+                    now - last_coord_print_time_ >= coord_print_interval_) {
+                    last_coord_print_time_ = now;
+                    const double rel_x = msg.pose.pose.position.x - coord_origin_x_;
+                    const double rel_y = msg.pose.pose.position.y - coord_origin_y_;
+                    const double rel_z = msg.pose.pose.position.z - coord_origin_z_;
+                    #ifdef ROS2
+                        RCLCPP_INFO(node_->get_logger(),
+                            "Current relative odom [x, y, z] = [%.3f, %.3f, %.3f] m (startup origin = [0, 0, 0])",
+                            rel_x, rel_y, rel_z);
+                    #else
+                        ROS_INFO("Current relative odom [x, y, z] = [%.3f, %.3f, %.3f] m (startup origin = [0, 0, 0])",
+                            rel_x, rel_y, rel_z);
+                    #endif
+                }
+            }
+
 #ifdef ROS2
             switch(odom_type) {
                 case OdometryType::STANDARD:
@@ -1407,6 +1450,12 @@ private:
     std::atomic<uint32_t> pose_index_{0};
     std::atomic<uint32_t> cloud_index_{0};
     std::atomic<uint32_t> image_index_{0};
+    bool coord_origin_initialized_ = false;
+    double coord_origin_x_ = 0.0;
+    double coord_origin_y_ = 0.0;
+    double coord_origin_z_ = 0.0;
+    std::chrono::steady_clock::time_point last_coord_print_time_{};
+    std::chrono::milliseconds coord_print_interval_{200};
 
     std::filesystem::path root_dir_;
 

@@ -65,8 +65,8 @@ build_workspace() {
     
     echo -e "${YELLOW}Starting ROS2 project build...${NC}"
 
-    cd $WS_DIR
-    rm -rf build install log
+    cd "${WORKSPACE_ROOT}" || return 1
+    rm -rf "${WORKSPACE_ROOT}/build" "${WORKSPACE_ROOT}/install" "${WORKSPACE_ROOT}/log"
     # Ensure ROS2 environment is loaded
     if [ -f "/opt/ros/foxy/setup.bash" ]; then
         source "/opt/ros/foxy/setup.bash"
@@ -102,9 +102,6 @@ build_workspace() {
     
     # Set build system variable
     export BUILD_SYSTEM=ROS2
-    
-    # Switch to workspace root and build
-    cd "${WORKSPACE_ROOT}" || return 1
     
     # Build with correct package name
     colcon build \

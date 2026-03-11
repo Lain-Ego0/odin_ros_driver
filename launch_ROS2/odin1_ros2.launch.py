@@ -1,7 +1,6 @@
 
 # USAGE: ros2 launch odin_ros_driver odin1_ros2.launch.py
 import os
-import yaml 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
@@ -38,17 +37,15 @@ def generate_launch_description():
         }]
     )
 
-    pcd2depth_config_path = os.path.join(package_dir, 'config', 'control_command.yaml')
-    with open(pcd2depth_config_path, 'r') as f:
-        pcd2depth_params = yaml.safe_load(f) 
-    pcd2depth_calib_path = os.path.join(package_dir, 'config', 'calib.yaml')
-    pcd2depth_params['calib_file_path'] = pcd2depth_calib_path 
     pcd2depth_node = Node(
         package='odin_ros_driver',
         executable='pcd2depth_ros2_node',  
         name='pcd2depth_ros2_node',
         output='screen',
-        parameters=[pcd2depth_params]
+        parameters=[{
+            'config_file': LaunchConfiguration('config_file'),
+            'calib_file_path': os.path.join(package_dir, 'config', 'calib.yaml')
+        }]
     )
     # Create RViz2 node - loads specified configuration file
     rviz_node = Node(

@@ -33,7 +33,7 @@ run_node() {
     
     # Check if environment file exists
     if [ ! -f "${WORKSPACE_ROOT}/devel/setup.bash" ]; then
-        echo -e "${RED}Could not find devel/setup.bash, please build the project with ./build_ros1.sh first${NC}"
+        echo -e "${RED}Could not find devel/setup.bash, please build the project with ./build_ros.sh first${NC}"
         return 1
     fi
     
@@ -53,8 +53,8 @@ build_workspace() {
     echo -e "${YELLOW}Starting ROS1 project build...${NC}"
     
     # Clean
-    cd $WS_DIR
-    rm -rf build devel install
+    cd "${WORKSPACE_ROOT}" || return 1
+    rm -rf "${WORKSPACE_ROOT}/build" "${WORKSPACE_ROOT}/devel" "${WORKSPACE_ROOT}/install"
     
     # Ensure ROS1 environment is loaded
     if [ -f "/opt/ros/noetic/setup.bash" ]; then

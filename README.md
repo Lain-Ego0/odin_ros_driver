@@ -1,5 +1,14 @@
 # Odin_ROS_Driver Readme
 
+此处作为记录点
+实物固件版本为0.8.1，系统环境22.04 Ubuntu ROS2
+硬件连接无问题，可检查
+请帮我实现实时建图并保存地图的效果
+请参考：https://manifoldtechltd.github.io/wiki/Odin1/6.%20%E5%BB%BA%E5%9B%BE%E4%B8%8E%E9%87%8D%E5%AE%9A%E4%BD%8D%E5%BB%BA%E8%AE%AE%E8%B0%83%E7%94%A8%E6%B5%81%E7%A8%8B.html#61-%E6%96%87%E6%A1%A3%E8%AF%B4%E6%98%8E
+
+
+
+
 ROS driver suite for Odin sensor modules (Manifold Tech Ltd.) 
 
 Odin1 wiki: https://manifoldtehltd.github.io/wiki/Odin1/Cover.html
@@ -152,6 +161,11 @@ ROS2 Demo Launch Instructions:
 ros2 launch odin_ros_driver odin1_ros2.launch.py
 ```
 
+ROS2 real-time mapping launch:
+```shell
+ros2 launch odin_ros_driver odin1_ros2_mapping.launch.py
+```
+
 ### 3.5 Operation Mode:
 
 The operation mode can be configured via the `custom_map_mode` parameter in config/control_command.yaml.
@@ -164,11 +178,27 @@ Set `custom_map_mode = 0` to enable odometry mode. In this mode, the map frame a
 
 Set `custom_map_mode = 1` to enable slam mode. This mode provides a complete SLAM system that builds upon the Odometry Mode by adding **loop closure detection** and **map saving** capabilities.
 
-After launching the driver, odin1 will automatically perform mapping and cache map data. When the scene capture is complete, users need to execute `./set_param.sh save_map 1` in the driver's source directory to save all map data collected since the program started. The map will be saved to the location specified by the `mapping_result_dest_dir` and `mapping_result_file_name` parameters in config/control_command.yaml. If these parameters are not specified, default values will be used.
+After launching the driver, odin1 will automatically perform mapping and cache map data. When the scene capture is complete, users can save the current map with either of the following commands:
+
+```shell
+ros2 service call /odin1/save_map std_srvs/srv/Trigger "{}"
+```
+
+or the legacy file command:
+
+```shell
+./set_param.sh save_map 1
+```
+
+The map will be saved to the location specified by the `mapping_result_dest_dir` and `mapping_result_file_name` parameters in `config/control_command.yaml`. If these parameters are not specified, the default output path is `map/{driver_start_time}/map_YYYYMMDD_HHMMSS.bin` under the package source directory.
 
 After the initial save, you can execute the command again to save a new map. Each save operation will generate a new map file. (Please allow at least 5 seconds between consecutive save operations)
 
 The map origin corresponds to the odom coordinate system's origin at the program's startup.
+
+To print live coordinates in terminal, set `register_keys.printcoord: 1` in the control YAML.
+The printed values are relative odom `[x, y, z]` with the startup pose as `[0, 0, 0]`.
+`config/control_command_mapping_ros2.yaml` enables this by default.
 
 ##### Relocalization mode
 

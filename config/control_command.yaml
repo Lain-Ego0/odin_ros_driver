@@ -61,6 +61,7 @@ register_keys:
 
   showpath: 0             # 0: off; 1: on
   showcamerapose: 0       # 0: off; 1: on
+  printcoord: 0           # 0: off; 1: on. print relative odom [x,y,z] in terminal with startup point as origin.
   
   custom_save_map: 0
   custom_map_mode: 0      # 0: Odometry mode 1: SLAM mode 2: Relocalization mode
